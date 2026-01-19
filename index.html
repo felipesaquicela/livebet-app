@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>LiveBet MVP - 1X2 + Goles</title>
+  <style>
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial; margin: 16px; }
+    h1 { font-size: 18px; margin: 0 0 12px; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .card { border: 1px solid #ddd; border-radius: 10px; padding: 12px; }
+    label { display:block; font-size: 12px; color:#333; margin-top: 8px;}
+    input { width: 100%; padding: 8px; border: 1px solid #ccc; border-radius: 8px; }
+    .row { display:flex; gap:10px; }
+    .row > div { flex:1; }
+    .kpi { font-size: 13px; line-height: 1.45; }
+    .good { color: #0a7a2f; font-weight: 700; }
+    .bad { color: #a11; font-weight: 700; }
+    .muted { color:#666; }
+    button { width:100%; padding: 10px; border:0; border-radius: 10px; background:#111; color:#fff; font-weight: 700; margin-top: 10px; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace; }
+  </style>
+</head>
+<body>
+  <h1>LiveBet MVP (en vivo): Probabilidades + Valor (EV)</h1>
+
+  <div class="grid">
+    <div class="card">
+      <div class="row">
+        <div>
+          <label>Minuto (0-90)</label>
+          <input id="minute" type="number" value="62" min="0" max="120" />
+        </div>
+        <div>
+          <label>Marcador (Local-Visita)</label>
+          <div class="row">
+            <div><input id="gh" type="number" value="0" min="0" /></div>
+            <div><input id="ga" type="number" value="0" min="0" /></div>
+          </div>
+        </div>
+      </div>
+
+      <label>xG (Local / Visita)</label>
+      <div class="row">
+        <div><input id="xgh" type="number" step="0.01" value="0.00" /></div>
+        <div><input id="xga" type="number" step="0.01" value="0.00" /></div>
+      </div>
+
+      <label>Tiros a puerta (Local / Visita)</label>
+      <div class="row">
+        <div><input id="soth" type="number" value="0" min="0" /></div>
+        <div><input id="sota" type="number" value="2" min="0" /></div>
+      </div>
+
+      <label>Ataques peligrosos (Local / Visita)</label>
+      <div class="row">
+        <div><input id="dah" type="number" value="27" min="0" /></div>
+        <div><input id="daa" type="number" value="37" min="0" /></div>
+      </div>
+
+      <label>Corners (Local / Visita)</label>
+      <div class="row">
+        <div><input id="corh" type="number" value="1" min="0" /></div>
+        <div><input id="cora" type="number" value="2" min="0" /></div>
+      </div>
+
+      <label>Rojas (Local / Visita)</label>
+      <div class="row">
+        <div><input id="rch" type="number" value="0" min="0" /></div>
+        <div><input id="rca" type="number" value="0" min="0" /></div>
+      </div>
+
+      <button onclick="calc()">Calcular</button>
+    </div>
+
+    <div class="card">
+      <div class="kpi">
+        <div class="muted">Cuotas (1X2) — opcional (si no pones, solo da probs)</div>
+      </div>
+
+      <label>Cuota Local (1)</label>
+      <input id="oddsH" type="number" step="0.01" value="6.00" />
+
+      <label>Cuota Empate (X)</label>
+      <input id="oddsD" type="number" step="0.01" value="1.60" />
+
+      <label>Cuota Visita (2)</label>
+      <input id="oddsA" type="number" step="0.01" value="3.25" />
+
+      <div class="kpi" style="margin-top:12px;">
+        <div><b>Salida</b></div>
+        <div id="out" class="mono muted">—</div>
+      </div>
+    </div>
+  </div>
+
+<script>
+function clamp(x, a, b){ return Math.max(a, Math.min(b, x)); }
+function softmax3(a,b,c){
+  const m = Math.max(a,b,c);
+  const ea = Math.exp(a-m), eb = Math.exp(b-m), ec = Math.exp(c-m);
+  const s = ea+eb+ec;
+  return [ea/s, eb/s, ec/s];
+}
+function impliedProb(odds){
+  if(!odds || odds <= 1) return null;
+  return 1/odds;
+}
+
+/*
+  MODELO MVP (heurístico):
+  - "Fuerza" por equipo = combinación de xG, tiros a puerta, ataques peligrosos, corners, rojas.
+  - Luego produce 1X2 con softmax, y ajusta Empate según minuto y ritmo (xG total bajo).
+  IMPORTANTE: Para precisión real, calibrar pesos con histórico por liga/casa.
+*/
+function calc(){
+  const minute = +document.getElementById('minute').value;
+  const gh = +document.getElementById('gh').value;
+  const ga = +document.getElementById('ga').value;
+
+  const xgh = +document.getElementById('xgh').value;
+  const xga = +document.getElementById('xga').value;
+  const soth = +document.getElementById('soth').value;
+  const sota = +document.getElementById('sota').value;
+  const dah = +document.getElementById('dah').value;
+  const daa = +document.getElementById('daa').value;
+  const corh = +document.getElementById('corh').value;
+  const cora = +document.getElementById('cora').value;
+  const rch = +document.getElementById('rch').value;
+  const rca = +document.getElementById('rca').value;
+
+  const oddsH = +document.getElementById('oddsH').value;
+  const oddsD = +document.getElementById('oddsD').value;
+  const oddsA = +document.getElementById('oddsA').value;
+
+  // Pesos (ajustables en versiones futuras)
+  const wXG = 1.35;
+  const wSoT = 0.55;
+  const wDA  = 0.015;
+  const wCor = 0.06;
+  const wRC  = 0.95;
+
+  // Ventaja por marcador actual (quien va ganando tiende a sostener)
+  const leadH = gh - ga;
+  const leadA = ga - gh;
+
+  // "Fuerza" base
+  const strengthH = wXG*xgh + wSoT*soth + wDA*dah + wCor*corh - wRC*rch + 0.18*leadH;
+  const strengthA = wXG*xga + wSoT*sota + wDA*daa + wCor*cora - wRC*rca + 0.18*leadA;
+
+  // Score relativo para ganar/perder (lo centramos con delta)
+  const delta = strengthH - strengthA;
+
+  // Empate: sube con el minuto y baja con xG total alto (más caos = menos empate)
+  const xgTot = xgh + xga;
+  let drawBoost = 0.35 + 0.006*clamp(minute, 0, 90) - 0.12*clamp(xgTot, 0, 4); // heurístico
+  drawBoost = clamp(drawBoost, 0.12, 0.62);
+
+  // Convertimos a logits para softmax
+  // Home win logit: +delta; Away win: -delta; Draw: drawBoost
+  let [pH, pD, pA] = softmax3(+delta, drawBoost, -delta);
+
+  // Normalización adicional (empuja empate hacia drawBoost)
+  // Mezcla suave con objetivo de empate ~ drawBoost
+  const targetD = drawBoost;
+  pD = 0.65*pD + 0.35*targetD;
+  const rest = 1 - pD;
+  const s = pH + pA;
+  if(s > 0){
+    pH = rest * (pH/s);
+    pA = rest * (pA/s);
+  }
+
+  // EV si hay cuotas
+  const impH = impliedProb(oddsH), impD = impliedProb(oddsD), impA = impliedProb(oddsA);
+
+  const evH = (oddsH>1) ? (pH*oddsH - 1) : null;
+  const evD = (oddsD>1) ? (pD*oddsD - 1) : null;
+  const evA = (oddsA>1) ? (pA*oddsA - 1) : null;
+
+  // Elegir mejor EV positivo
+  const picks = [
+    {k:"Local (1)", p:pH, ev:evH, odds:oddsH},
+    {k:"Empate (X)", p:pD, ev:evD, odds:oddsD},
+    {k:"Visita (2)", p:pA, ev:evA, odds:oddsA},
+  ].filter(x=>x.odds>1);
+
+  picks.sort((a,b)=>(b.ev??-999)-(a.ev??-999));
+  const best = picks[0];
+
+  const fmtP = (x)=>(100*x).toFixed(1)+"%";
+  const fmtEV = (x)=> (x===null || x===undefined) ? "—" : ((100*x).toFixed(1)+"%");
+
+  let txt = "";
+  txt += `Probabilidades 1X2 (modelo):\n`;
+  txt += `  1: ${fmtP(pH)}\n`;
+  txt += `  X: ${fmtP(pD)}\n`;
+  txt += `  2: ${fmtP(pA)}\n\n`;
+
+  txt += `EV (p*cuota-1):\n`;
+  txt += `  1 @${oddsH.toFixed(2)} => ${fmtEV(evH)}\n`;
+  txt += `  X @${oddsD.toFixed(2)} => ${fmtEV(evD)}\n`;
+  txt += `  2 @${oddsA.toFixed(2)} => ${fmtEV(evA)}\n\n`;
+
+  if(best && best.ev !== null && best.ev > 0){
+    txt += `MEJOR (valor +): ${best.k} | p=${fmtP(best.p)} | EV=${fmtEV(best.ev)}\n`;
+  } else {
+    txt += `MEJOR: No hay valor claro (EV <= 0).`;
+  }
+
+  document.getElementById('out').textContent = txt;
+}
+</script>
+</body>
+</html>
